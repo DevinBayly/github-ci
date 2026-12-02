@@ -13,8 +13,6 @@ env:
   REGISTRY: ghcr.io
   IMAGE_NAME: test_cache
 
-
-
 jobs:
   turn_on_self_hosted:
     runs-on: ubuntu-22.04
@@ -25,63 +23,58 @@ jobs:
       - name: install openstack
         run: pip install python-openstackclient
       - run: |
-            mkdir -p ~/.config/openstack
-            echo "$OPENSTACK_CLOUD" > ~/.config/openstack/clouds.yaml
+          mkdir -p ~/.config/openstack
+          echo "$OPENSTACK_CLOUD" > ~/.config/openstack/clouds.yaml
         env:
-          OPENSTACK_CLOUD: ${{ secrets.OPENSTACK_CLOUD}}
-  
+          OPENSTACK_CLOUD: ${{ secrets.OPENSTACK_CLOUD }}
       - run: |
-             python3 - << EOF
-             import openstack
+          python3 - << EOF
+          import openstack
 
-             # Initialize connection from a clouds.yaml by passing a cloud name
-             conn = openstack.connect(cloud='TRA220030_IU')
-             print("con", conn)
-             server_id =""
-             for server in conn.compute.servers():
-                 print(server)
-                 if server.name =="actions-runner":
-                     if server.status =="SHELVED_OFFLOADED":
-                         server.unshelve(conn.compute)
-                         # use the built in wait for server
-                         conn.compute.wait_for_server(server,"ACTIVE",wait=5*60)
-                         print("we have reached unshelved complete")
-                     break
-             EOF
+          conn = openstack.connect(cloud='TRA220030_IU')
+          print("con", conn)
+          for server in conn.compute.servers():
+              print(server)
+              if server.name == "actions-runner":
+                  if server.status == "SHELVED_OFFLOADED":
+                      server.unshelve(conn.compute)
+                      conn.compute.wait_for_server(server, "ACTIVE", wait=5*60)
+                      print("we have reached unshelved complete")
+                  break
+          EOF
+
   changes:
-      needs: 
-        - turn_on_self_hosted
-      name: "Changed Singularity Recipes"
-      runs-on: self-hosted
-      # runs-on: ubuntu-latest
-      outputs:
-        changed_file: ${{ steps.files.outputs.added_modified }}
-      steps:
-        - id: files
-          uses: jitterbit/get-changed-files@b17fbb00bdc0c0f63fcf166580804b4d2cdc2a42
-          with:
-            format: 'json'
-            files: |
-              **/*
-            ignore: |
-              **/*.yml
-    
+    needs:
+      - turn_on_self_hosted
+    name: "Changed Singularity Recipes"
+    runs-on: self-hosted
+    outputs:
+      changed_file: ${{ steps.files.outputs.added_modified }}
+    steps:
+      - id: files
+        uses: jitterbit/get-changed-files@b17fbb00bdc0c0f63fcf166580804b4d2cdc2a42
+        with:
+          format: 'json'
+          files: |
+            **/*
+          ignore: |
+            **/*.yml
+            **/*.yaml
+
   build:
     needs:
       - changes
+    if: ${{ needs.changes.outputs.changed_file != '[]' && needs.changes.outputs.changed_file != '' }}
     runs-on: self-hosted
     permissions:
       contents: read
       packages: write
     strategy:
-      # Keep going on other deployments if anything bloops
       fail-fast: false
       matrix:
         changed_file: ${{ fromJSON(needs.changes.outputs.changed_file) }}
-    name: Check ${{matrix.changed_file}}
+    name: Check ${{ matrix.changed_file }}
     steps:
-      - name: docker restart
-        run: sudo systemctl restart docker
       - name: Checkout repository
         uses: actions/checkout@v4
 
@@ -91,24 +84,32 @@ jobs:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-          
+
+      - name: Sanitize image name
+        id: meta
+        run: |
+          CLEAN_NAME=$(echo "${{ matrix.changed_file }}" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9_.-]/-/g')
+          echo "name=${CLEAN_NAME}" >> $GITHUB_OUTPUT
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
         with:
           driver: docker-container
-          
+
       - name: Build and cache Docker image
         uses: docker/build-push-action@v6
         with:
           context: .
-          file: ./${{matrix.changed_file}}
-          tags: ghcr.io/devinbayly/${{matrix.changed_file}}:latest
+          file: ./${{ matrix.changed_file }}
+          tags: ghcr.io/devinbayly/${{ steps.meta.outputs.name }}:latest
           push: true
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=registry,ref=ghcr.io/devinbayly/${{ steps.meta.outputs.name }}:buildcache
+          cache-to: type=registry,ref=ghcr.io/devinbayly/${{ steps.meta.outputs.name }}:buildcache,mode=max
+
   turn_off_self_hosted:
     needs:
       - build
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -117,29 +118,26 @@ jobs:
       - name: install openstack
         run: pip install python-openstackclient
       - run: |
-            mkdir -p ~/.config/openstack
-            echo "$OPENSTACK_CLOUD" > ~/.config/openstack/clouds.yaml
+          mkdir -p ~/.config/openstack
+          echo "$OPENSTACK_CLOUD" > ~/.config/openstack/clouds.yaml
         env:
-          OPENSTACK_CLOUD: ${{ secrets.OPENSTACK_CLOUD}}
-      - run: openstack --os-cloud=$CLOUD_NAME server list 
+          OPENSTACK_CLOUD: ${{ secrets.OPENSTACK_CLOUD }}
+      - run: openstack --os-cloud=$CLOUD_NAME server list
         env:
-          CLOUD_NAME: ${{secrets.CLOUD_NAME}}
-          OPENSTACK_CLOUD: ${{ secrets.OPENSTACK_CLOUD}}
+          CLOUD_NAME: ${{ secrets.CLOUD_NAME }}
+          OPENSTACK_CLOUD: ${{ secrets.OPENSTACK_CLOUD }}
       - run: |
-             python3 - << EOF
-             import openstack
+          python3 - << EOF
+          import openstack
 
-             # Initialize connection from a clouds.yaml by passing a cloud name
-             conn = openstack.connect(cloud='TRA220030_IU')
-             print("con", conn)
-             server_id =""
-             for server in conn.compute.servers():
-                 print(server)
-                 if server.name =="actions-runner":
-                     if server.status =="ACTIVE":
-                         server.shelve(conn.compute)
-                         # use the built in wait for server
-                         conn.compute.wait_for_server(server,"SHELVED_OFFLOADED",wait=5*60)
-                         print("we have reached shelved complete")
-                     break
-             EOF
+          conn = openstack.connect(cloud='TRA220030_IU')
+          print("con", conn)
+          for server in conn.compute.servers():
+              print(server)
+              if server.name == "actions-runner":
+                  if server.status == "ACTIVE":
+                      server.shelve(conn.compute)
+                      conn.compute.wait_for_server(server, "SHELVED_OFFLOADED", wait=5*60)
+                      print("we have reached shelved complete")
+                  break
+          EOF
