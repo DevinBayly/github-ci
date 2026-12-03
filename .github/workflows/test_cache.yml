@@ -75,6 +75,11 @@ jobs:
         changed_file: ${{ fromJSON(needs.changes.outputs.changed_file) }}
     name: Check ${{ matrix.changed_file }}
     steps:
+      - name: Restart Docker and clear stale BuildKit image
+        run: |
+          sudo systemctl restart docker
+          docker image rm -f moby/buildkit:buildx-stable-1 || true
+
       - name: Checkout repository
         uses: actions/checkout@v4
 
